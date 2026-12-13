@@ -24,6 +24,6 @@
 ## 快速开始
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/wysadmin/hy2/main/hy2.sh -o hy2.sh
+curl -fsSL https://raw.githubusercontent.com/wysGHB/hy2/main/hy2.sh -o hy2.sh
 chmod +x hy2.sh
 sudo bash hy2.sh
