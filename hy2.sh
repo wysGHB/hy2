@@ -5,14 +5,32 @@ export LC_ALL=C.UTF-8 2>/dev/null || true
 
 CONFIG_FILE="/etc/hysteria/config.yaml"
 CERT_DIR="/etc/hysteria/certs"
+HY2_DIR="/etc/hysteria"
 SERVICE_NAME="hysteria-server"
 SHORTCUT_BIN="/usr/local/bin/h2"
+HY2_BIN="/usr/local/bin/hysteria"
+SYSCTL_HY2="/etc/sysctl.d/99-hy2-lowlatency.conf"
 ACME_SH="$HOME/.acme.sh/acme.sh"
+
+TMP_DIR="$(mktemp -d /tmp/hy2-script.XXXXXX)"
+cleanup_tmp() {
+  [[ -n "${TMP_DIR:-}" && -d "$TMP_DIR" ]] && rm -rf "$TMP_DIR" || true
+}
+trap cleanup_tmp EXIT
 
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
   echo "错误：请使用 root 权限运行此脚本（例如 sudo bash $0）。"
   exit 1
 fi
+
+show_help() {
+  cat <<'EOF'
+用法：
+  sudo bash hy2.sh              启动交互式部署与管理工具
+  sudo bash hy2.sh uninstall    一键卸载 Hysteria2 及相关组件
+  sudo bash hy2.sh -h | --help  显示帮助信息
+EOF
+}
 
 # 检查 UDP 端口是否被占用
 is_udp_port_in_use() {
@@ -239,6 +257,40 @@ change_password_only() {
   fi
 }
 
+# 一键卸载 Hysteria2 及相关组件
+uninstall_hy2() {
+  echo ""
+  echo "警告：此操作将停止 Hysteria2 服务，并删除配置、证书、快捷命令及内核文件。"
+  read -r -p "确认要卸载 Hysteria2 吗？[y/N]: " CONFIRM_UNINSTALL
+  if [[ "${CONFIRM_UNINSTALL,,}" != "y" && "${CONFIRM_UNINSTALL,,}" != "yes" ]]; then
+    echo "已取消卸载。"
+    return 0
+  fi
+
+  systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+  systemctl disable "$SERVICE_NAME" 2>/dev/null || true
+
+  for svc_file in \
+    "/etc/systemd/system/${SERVICE_NAME}.service" \
+    "/etc/systemd/system/${SERVICE_NAME}@.service" \
+    "/lib/systemd/system/${SERVICE_NAME}.service"
+  do
+    [[ -f "$svc_file" ]] && rm -f "$svc_file"
+  done
+  systemctl daemon-reload 2>/dev/null || true
+
+  [[ -e "$SHORTCUT_BIN" ]] && rm -f "$SHORTCUT_BIN"
+  [[ -e "$HY2_BIN" ]] && rm -f "$HY2_BIN"
+  [[ -d "$HY2_DIR" ]] && rm -rf "$HY2_DIR"
+
+  if [[ -f "$SYSCTL_HY2" ]]; then
+    rm -f "$SYSCTL_HY2"
+    sysctl --system >/dev/null 2>&1 || true
+  fi
+
+  echo "Hysteria2 卸载完成。"
+}
+
 # 完整交互安装与配置流程
 full_install_flow() {
   load_existing_defaults
@@ -452,19 +504,19 @@ EOF
   echo "=== 5. 内核 UDP 缓冲区与 BBR/fq 调优 ==="
   read -r -p "是否应用内核 UDP 缓冲区与 BBR/fq 调优？[y/N]: " TUNE_SYS
   if [[ "${TUNE_SYS,,}" == "y" || "${TUNE_SYS,,}" == "yes" ]]; then
-    cat >/etc/sysctl.d/99-hy2-lowlatency.conf <<EOF
+    cat >"$SYSCTL_HY2" <<EOF
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 net.core.rmem_max = 4194304
 net.core.wmem_max = 4194304
 EOF
     sysctl --system >/dev/null 2>&1 || true
-    echo "已应用 /etc/sysctl.d/99-hy2-lowlatency.conf"
+    echo "已应用 ${SYSCTL_HY2}"
   fi
 
   echo ""
   echo "=== 6. 安装/检查 Hysteria2 二进制与写入配置 ==="
-  if ! command -v hysteria >/dev/null 2>&1 && [[ ! -x /usr/local/bin/hysteria ]]; then
+  if ! command -v hysteria >/dev/null 2>&1 && [[ ! -x "$HY2_BIN" ]]; then
     echo "正在通过官方脚本安装 Hysteria2..."
     bash <(curl -fsSL https://get.hy2.sh/)
   fi
@@ -523,13 +575,32 @@ EOF
   "$SHORTCUT_BIN"
 }
 
+case "${1:-}" in
+  -h|--help)
+    show_help
+    exit 0
+    ;;
+  uninstall)
+    uninstall_hy2
+    exit 0
+    ;;
+  "")
+    ;;
+  *)
+    echo "未知参数：$1"
+    show_help
+    exit 1
+    ;;
+esac
+
 echo "=========================================="
 echo "      Hysteria2 完整部署与管理工具          "
 echo "=========================================="
 echo "  1) 完整安装 / 重新配置"
 echo "  2) 一键单独更改认证密码"
 echo "  3) 查看状态面板与分享链接（等同 h2）"
-read -r -p "请选择操作 [1-3，默认: 1]: " MAIN_CHOICE
+echo "  4) 一键卸载 Hysteria2"
+read -r -p "请选择操作 [1-4，默认: 1]: " MAIN_CHOICE
 MAIN_CHOICE="${MAIN_CHOICE:-1}"
 
 case "$MAIN_CHOICE" in
@@ -545,6 +616,9 @@ case "$MAIN_CHOICE" in
     else
       echo "尚未生成 $SHORTCUT_BIN，请先执行选项 1。"
     fi
+    ;;
+  4)
+    uninstall_hy2
     ;;
   *)
     echo "无效选项，退出。"
