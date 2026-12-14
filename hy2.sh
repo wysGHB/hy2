@@ -26,9 +26,13 @@ fi
 show_help() {
   cat <<'EOF'
 用法：
-  sudo bash hy2.sh              启动交互式部署与管理工具
+  sudo bash hy2.sh              启动主脚本交互菜单
   sudo bash hy2.sh uninstall    一键卸载 Hysteria2 及相关组件
   sudo bash hy2.sh -h | --help  显示帮助信息
+
+快捷命令（安装后可用）：
+  h2                            打开交互管理界面
+  h2 url                        一键获取订阅/分享链接
 EOF
 }
 
@@ -107,121 +111,6 @@ load_existing_defaults() {
   fi
 }
 
-# 安装带可视化状态面板的 /usr/local/bin/h2 快捷指令
-install_h2_shortcut() {
-  cat >"$SHORTCUT_BIN" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-
-export LC_ALL=C.UTF-8 2>/dev/null || true
-
-CONFIG_FILE="/etc/hysteria/config.yaml"
-SERVICE_NAME="hysteria-server"
-
-if [[ -t 1 ]]; then
-  C_RESET="\033[0m"
-  C_BOLD="\033[1m"
-  C_DIM="\033[2m"
-  C_GREEN="\033[32m"
-  C_RED="\033[31m"
-  C_YELLOW="\033[33m"
-  C_CYAN="\033[36m"
-else
-  C_RESET=""; C_BOLD=""; C_DIM=""; C_GREEN=""; C_RED=""; C_YELLOW=""; C_CYAN=""
-fi
-
-if [[ ! -f "$CONFIG_FILE" ]]; then
-  echo -e "${C_RED}错误：未找到配置文件 ${CONFIG_FILE}${C_RESET}"
-  exit 1
-fi
-
-PORT=$(grep -E "^listen:" "$CONFIG_FILE" | head -n1 | awk -F: '{print $NF}' | tr -d ' "' || true)
-PASS=$(grep -E "^[[:space:]]*password:" "$CONFIG_FILE" | head -n1 | awk '{print $2}' | tr -d '"' || true)
-CERT_FILE=$(grep -E "^[[:space:]]*cert:" "$CONFIG_FILE" | head -n1 | awk '{print $2}' | tr -d '"' || true)
-UP_BW=$(grep -E "^[[:space:]]*up:" "$CONFIG_FILE" | head -n1 | sed -E 's/^[[:space:]]*up:[[:space:]]*//' | tr -d '"' || true)
-DOWN_BW=$(grep -E "^[[:space:]]*down:" "$CONFIG_FILE" | head -n1 | sed -E 's/^[[:space:]]*down:[[:space:]]*//' | tr -d '"' || true)
-MASC_URL=$(grep -E "^[[:space:]]*url:" "$CONFIG_FILE" | head -n1 | awk '{print $2}' | tr -d '"' || true)
-
-BASE_CERT=$(basename "${CERT_FILE:-unknown}")
-IS_SELFSIGNED=0
-if [[ "$BASE_CERT" == "selfsigned.crt" ]]; then
-  IS_SELFSIGNED=1
-  HOST_ADDR=$(curl -fsSL4 --max-time 3 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || echo "127.0.0.1")
-  SHARE_LINK="hysteria2://${PASS}@${HOST_ADDR}:${PORT}/?insecure=1&sni=${HOST_ADDR}#hy2-selfsigned"
-else
-  HOST_ADDR="${BASE_CERT%.crt}"
-  SHARE_LINK="hysteria2://${PASS}@${HOST_ADDR}:${PORT}/?sni=${HOST_ADDR}#hy2-node"
-fi
-
-SVC_ACTIVE=$(systemctl is-active "$SERVICE_NAME" 2>/dev/null || echo "unknown")
-SVC_ENABLED=$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null || echo "unknown")
-MAIN_PID=$(systemctl show -p MainPID --value "$SERVICE_NAME" 2>/dev/null || echo "-")
-MEM_CURRENT=$(systemctl show -p MemoryCurrent --value "$SERVICE_NAME" 2>/dev/null || echo "")
-ACTIVE_ENTER=$(systemctl show -p ActiveEnterTimestamp --value "$SERVICE_NAME" 2>/dev/null || echo "-")
-
-if [[ "$SVC_ACTIVE" == "active" ]]; then
-  STATUS_BADGE="${C_GREEN}● 运行中 (active)${C_RESET}"
-elif [[ "$SVC_ACTIVE" == "inactive" ]]; then
-  STATUS_BADGE="${C_RED}● 已停止 (inactive)${C_RESET}"
-else
-  STATUS_BADGE="${C_YELLOW}● ${SVC_ACTIVE}${C_RESET}"
-fi
-
-if [[ -n "$MEM_CURRENT" && "$MEM_CURRENT" =~ ^[0-9]+$ && "$MEM_CURRENT" -gt 0 ]]; then
-  if command -v numfmt >/dev/null 2>&1; then
-    MEM_HUMAN=$(numfmt --to=iec --suffix=B "$MEM_CURRENT" 2>/dev/null || echo "${MEM_CURRENT} B")
-  else
-    MEM_HUMAN="$((MEM_CURRENT / 1024 / 1024)) MB"
-  fi
-else
-  MEM_HUMAN="-"
-fi
-
-UDP_LISTEN_STATE="${C_DIM}未检测到监听${C_RESET}"
-if [[ -n "$PORT" ]]; then
-  if command -v ss >/dev/null 2>&1 && ss -anu 2>/dev/null | grep -qE ":${PORT}([[:space:]]|$)"; then
-    UDP_LISTEN_STATE="${C_GREEN}UDP :${PORT} 已监听${C_RESET}"
-  elif command -v netstat >/dev/null 2>&1 && netstat -anu 2>/dev/null | grep -qE ":${PORT}([[:space:]]|$)"; then
-    UDP_LISTEN_STATE="${C_GREEN}UDP :${PORT} 已监听${C_RESET}"
-  fi
-fi
-
-if [[ -n "$UP_BW" || -n "$DOWN_BW" ]]; then
-  BW_DISPLAY="↑ ${UP_BW:-默认} / ↓ ${DOWN_BW:-默认} (Brutal)"
-else
-  BW_DISPLAY="未设上限 (默认 BBR)"
-fi
-
-CERT_EXPIRY="-"
-if [[ -n "$CERT_FILE" && -f "$CERT_FILE" ]] && command -v openssl >/dev/null 2>&1; then
-  EXP_RAW=$(openssl x509 -in "$CERT_FILE" -noout -enddate 2>/dev/null | cut -d= -f2- || true)
-  [[ -n "$EXP_RAW" ]] && CERT_EXPIRY="$EXP_RAW"
-fi
-
-echo ""
-echo -e "${C_CYAN}${C_BOLD}==================== Hysteria2 状态与链接 ====================${C_RESET}"
-echo -e "  运行状态  : ${STATUS_BADGE}  |  开机自启: ${C_BOLD}${SVC_ENABLED}${C_RESET}"
-echo -e "  监听端口  : ${UDP_LISTEN_STATE}"
-echo -e "  进程/内存 : PID ${C_BOLD}${MAIN_PID:- -}${C_RESET}  |  内存: ${C_BOLD}${MEM_HUMAN}${C_RESET}"
-echo -e "  启动时间  : ${C_DIM}${ACTIVE_ENTER}${C_RESET}"
-echo -e "  节点地址  : ${C_BOLD}${HOST_ADDR}:${PORT}${C_RESET}  ($( [[ "$IS_SELFSIGNED" -eq 1 ]] && echo "自签证书" || echo "域名证书" ))"
-echo -e "  带宽策略  : ${C_BOLD}${BW_DISPLAY}${C_RESET}"
-if [[ -n "$MASC_URL" ]]; then
-  echo -e "  伪装目标  : ${C_DIM}${MASC_URL}${C_RESET}"
-fi
-echo -e "  证书到期  : ${C_DIM}${CERT_EXPIRY}${C_RESET}"
-echo -e "${C_CYAN}--------------------------------------------------------------${C_RESET}"
-echo -e "  ${C_BOLD}客户端分享链接：${C_RESET}"
-echo -e "  ${C_GREEN}${SHARE_LINK}${C_RESET}"
-if [[ "$IS_SELFSIGNED" -eq 1 ]]; then
-  echo -e "  ${C_YELLOW}提示：当前为自签证书，客户端需开启跳过证书验证 (insecure)。${C_RESET}"
-fi
-echo -e "${C_CYAN}==============================================================${C_RESET}"
-echo ""
-EOF
-  chmod +x "$SHORTCUT_BIN"
-}
-
 # 一键单独更改认证密码
 change_password_only() {
   if [[ ! -f "$CONFIG_FILE" ]]; then
@@ -253,7 +142,7 @@ change_password_only() {
   systemctl restart "$SERVICE_NAME"
   echo "认证密码已更新为: ${new_pass}"
   if [[ -x "$SHORTCUT_BIN" ]]; then
-    "$SHORTCUT_BIN"
+    "$SHORTCUT_BIN" status
   fi
 }
 
@@ -279,7 +168,6 @@ uninstall_hy2() {
   done
   systemctl daemon-reload 2>/dev/null || true
 
-  [[ -e "$SHORTCUT_BIN" ]] && rm -f "$SHORTCUT_BIN"
   [[ -e "$HY2_BIN" ]] && rm -f "$HY2_BIN"
   [[ -d "$HY2_DIR" ]] && rm -rf "$HY2_DIR"
 
@@ -288,7 +176,274 @@ uninstall_hy2() {
     sysctl --system >/dev/null 2>&1 || true
   fi
 
+  [[ -e "$SHORTCUT_BIN" ]] && rm -f "$SHORTCUT_BIN"
+
   echo "Hysteria2 卸载完成。"
+}
+
+# 安装带交互界面与 `h2 url` 的 /usr/local/bin/h2 快捷指令
+install_h2_shortcut() {
+  local self_script
+  self_script="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+
+  cat >"$SHORTCUT_BIN" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+
+export LC_ALL=C.UTF-8 2>/dev/null || true
+
+CONFIG_FILE="/etc/hysteria/config.yaml"
+CERT_DIR="/etc/hysteria/certs"
+HY2_DIR="/etc/hysteria"
+SERVICE_NAME="hysteria-server"
+HY2_BIN="/usr/local/bin/hysteria"
+SYSCTL_HY2="/etc/sysctl.d/99-hy2-lowlatency.conf"
+SOURCE_SCRIPT="${self_script}"
+
+if [[ -t 1 ]]; then
+  C_RESET="\033[0m"
+  C_BOLD="\033[1m"
+  C_DIM="\033[2m"
+  C_GREEN="\033[32m"
+  C_RED="\033[31m"
+  C_YELLOW="\033[33m"
+  C_CYAN="\033[36m"
+else
+  C_RESET=""; C_BOLD=""; C_DIM=""; C_GREEN=""; C_RED=""; C_YELLOW=""; C_CYAN=""
+fi
+
+load_hy2_info() {
+  if [[ ! -f "\$CONFIG_FILE" ]]; then
+    echo -e "\${C_RED}错误：未找到配置文件 \${CONFIG_FILE}\${C_RESET}" >&2
+    return 1
+  fi
+
+  PORT=\$(grep -E "^listen:" "\$CONFIG_FILE" | head -n1 | awk -F: '{print \$NF}' | tr -d ' "' || true)
+  PASS=\$(grep -E "^[[:space:]]*password:" "\$CONFIG_FILE" | head -n1 | awk '{print \$2}' | tr -d '"' || true)
+  CERT_FILE=\$(grep -E "^[[:space:]]*cert:" "\$CONFIG_FILE" | head -n1 | awk '{print \$2}' | tr -d '"' || true)
+  UP_BW=\$(grep -E "^[[:space:]]*up:" "\$CONFIG_FILE" | head -n1 | sed -E 's/^[[:space:]]*up:[[:space:]]*//' | tr -d '"' || true)
+  DOWN_BW=\$(grep -E "^[[:space:]]*down:" "\$CONFIG_FILE" | head -n1 | sed -E 's/^[[:space:]]*down:[[:space:]]*//' | tr -d '"' || true)
+  MASC_URL=\$(grep -E "^[[:space:]]*url:" "\$CONFIG_FILE" | head -n1 | awk '{print \$2}' | tr -d '"' || true)
+
+  BASE_CERT=\$(basename "\${CERT_FILE:-unknown}")
+  IS_SELFSIGNED=0
+  if [[ "\$BASE_CERT" == "selfsigned.crt" ]]; then
+    IS_SELFSIGNED=1
+    HOST_ADDR=\$(curl -fsSL4 --max-time 3 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print \$1}' || echo "127.0.0.1")
+    SHARE_LINK="hysteria2://\${PASS}@\${HOST_ADDR}:\${PORT}/?insecure=1&sni=\${HOST_ADDR}#hy2-selfsigned"
+  else
+    HOST_ADDR="\${BASE_CERT%.crt}"
+    SHARE_LINK="hysteria2://\${PASS}@\${HOST_ADDR}:\${PORT}/?sni=\${HOST_ADDR}#hy2-node"
+  fi
+}
+
+print_url_only() {
+  load_hy2_info || return 1
+  echo "\${SHARE_LINK}"
+}
+
+show_status_panel() {
+  load_hy2_info || return 1
+
+  SVC_ACTIVE=\$(systemctl is-active "\$SERVICE_NAME" 2>/dev/null || echo "unknown")
+  SVC_ENABLED=\$(systemctl is-enabled "\$SERVICE_NAME" 2>/dev/null || echo "unknown")
+  MAIN_PID=\$(systemctl show -p MainPID --value "\$SERVICE_NAME" 2>/dev/null || echo "-")
+  MEM_CURRENT=\$(systemctl show -p MemoryCurrent --value "\$SERVICE_NAME" 2>/dev/null || echo "")
+  ACTIVE_ENTER=\$(systemctl show -p ActiveEnterTimestamp --value "\$SERVICE_NAME" 2>/dev/null || echo "-")
+
+  if [[ "\$SVC_ACTIVE" == "active" ]]; then
+    STATUS_BADGE="\${C_GREEN}● 运行中 (active)\${C_RESET}"
+  elif [[ "\$SVC_ACTIVE" == "inactive" ]]; then
+    STATUS_BADGE="\${C_RED}● 已停止 (inactive)\${C_RESET}"
+  else
+    STATUS_BADGE="\${C_YELLOW}● \${SVC_ACTIVE}\${C_RESET}"
+  fi
+
+  if [[ -n "\$MEM_CURRENT" && "\$MEM_CURRENT" =~ ^[0-9]+\$ && "\$MEM_CURRENT" -gt 0 ]]; then
+    if command -v numfmt >/dev/null 2>&1; then
+      MEM_HUMAN=\$(numfmt --to=iec --suffix=B "\$MEM_CURRENT" 2>/dev/null || echo "\${MEM_CURRENT} B")
+    else
+      MEM_HUMAN="\$((MEM_CURRENT / 1024 / 1024)) MB"
+    fi
+  else
+    MEM_HUMAN="-"
+  fi
+
+  UDP_LISTEN_STATE="\${C_DIM}未检测到监听\${C_RESET}"
+  if [[ -n "\$PORT" ]]; then
+    if command -v ss >/dev/null 2>&1 && ss -anu 2>/dev/null | grep -qE ":\${PORT}([[:space:]]|\$)"; then
+      UDP_LISTEN_STATE="\${C_GREEN}UDP :\${PORT} 已监听\${C_RESET}"
+    elif command -v netstat >/dev/null 2>&1 && netstat -anu 2>/dev/null | grep -qE ":\${PORT}([[:space:]]|\$)"; then
+      UDP_LISTEN_STATE="\${C_GREEN}UDP :\${PORT} 已监听\${C_RESET}"
+    fi
+  fi
+
+  if [[ -n "\$UP_BW" || -n "\$DOWN_BW" ]]; then
+    BW_DISPLAY="↑ \${UP_BW:-默认} / ↓ \${DOWN_BW:-默认} (Brutal)"
+  else
+    BW_DISPLAY="未设上限 (默认 BBR)"
+  fi
+
+  CERT_EXPIRY="-"
+  if [[ -n "\$CERT_FILE" && -f "\$CERT_FILE" ]] && command -v openssl >/dev/null 2>&1; then
+    EXP_RAW=\$(openssl x509 -in "\$CERT_FILE" -noout -enddate 2>/dev/null | cut -d= -f2- || true)
+    [[ -n "\$EXP_RAW" ]] && CERT_EXPIRY="\$EXP_RAW"
+  fi
+
+  echo ""
+  echo -e "\${C_CYAN}\${C_BOLD}==================== Hysteria2 状态与链接 ====================\${C_RESET}"
+  echo -e "  运行状态  : \${STATUS_BADGE}  |  开机自启: \${C_BOLD}\${SVC_ENABLED}\${C_RESET}"
+  echo -e "  监听端口  : \${UDP_LISTEN_STATE}"
+  echo -e "  进程/内存 : PID \${C_BOLD}\${MAIN_PID:- -}\${C_RESET}  |  内存: \${C_BOLD}\${MEM_HUMAN}\${C_RESET}"
+  echo -e "  启动时间  : \${C_DIM}\${ACTIVE_ENTER}\${C_RESET}"
+  echo -e "  节点地址  : \${C_BOLD}\${HOST_ADDR}:\${PORT}\${C_RESET}  (\$( [[ "\$IS_SELFSIGNED" -eq 1 ]] && echo "自签证书" || echo "域名证书" ))"
+  echo -e "  带宽策略  : \${C_BOLD}\${BW_DISPLAY}\${C_RESET}"
+  if [[ -n "\$MASC_URL" ]]; then
+    echo -e "  伪装目标  : \${C_DIM}\${MASC_URL}\${C_RESET}"
+  fi
+  echo -e "  证书到期  : \${C_DIM}\${CERT_EXPIRY}\${C_RESET}"
+  echo -e "\${C_CYAN}--------------------------------------------------------------\${C_RESET}"
+  echo -e "  \${C_BOLD}客户端分享链接（快捷获取可用 h2 url）：\${C_RESET}"
+  echo -e "  \${C_GREEN}\${SHARE_LINK}\${C_RESET}"
+  if [[ "\$IS_SELFSIGNED" -eq 1 ]]; then
+    echo -e "  \${C_YELLOW}提示：当前为自签证书，客户端需开启跳过证书验证 (insecure)。\${C_RESET}"
+  fi
+  echo -e "\${C_CYAN}==============================================================\${C_RESET}"
+  echo ""
+}
+
+change_pass_ui() {
+  if [[ ! -f "\$CONFIG_FILE" ]]; then
+    echo -e "\${C_RED}错误：未找到 \$CONFIG_FILE\${C_RESET}"
+    return 1
+  fi
+  local cur_pass new_pass
+  cur_pass=\$(grep -E "^[[:space:]]*password:" "\$CONFIG_FILE" | head -n1 | awk '{print \$2}' | tr -d '"' || true)
+  echo "当前认证密码: \${cur_pass:-未设置}"
+  read -r -p "请输入新的认证密码（留空则自动生成随机密码）: " new_pass
+  if [[ -z "\$new_pass" ]]; then
+    if command -v openssl >/dev/null 2>&1; then
+      new_pass=\$(openssl rand -hex 12)
+    else
+      new_pass="Hy2_\$(date +%s)_\$RANDOM"
+    fi
+  fi
+  cp -f "\$CONFIG_FILE" "\${CONFIG_FILE}.bak.\$(date +%Y%m%d%H%M%S)"
+  sed -i -E "s|^([[:space:]]*password:[[:space:]]*).*|\1\${new_pass}|" "\$CONFIG_FILE"
+  systemctl restart "\$SERVICE_NAME"
+  echo "认证密码已更新为: \${new_pass}"
+  show_status_panel
+}
+
+service_control_ui() {
+  echo ""
+  echo "  1) 重启服务 (restart)"
+  echo "  2) 停止服务 (stop)"
+  echo "  3) 启动服务 (start)"
+  read -r -p "请选择 [1-3]: " svc_op
+  case "\$svc_op" in
+    1) systemctl restart "\$SERVICE_NAME" && echo "已重启 \$SERVICE_NAME" ;;
+    2) systemctl stop "\$SERVICE_NAME" && echo "已停止 \$SERVICE_NAME" ;;
+    3) systemctl start "\$SERVICE_NAME" && echo "已启动 \$SERVICE_NAME" ;;
+    *) echo "无效选项" ;;
+  esac
+}
+
+uninstall_ui() {
+  echo ""
+  echo "警告：此操作将停止 Hysteria2 服务，并删除配置、证书、快捷命令及内核文件。"
+  read -r -p "确认要卸载 Hysteria2 吗？[y/N]: " confirm
+  if [[ "\${confirm,,}" != "y" && "\${confirm,,}" != "yes" ]]; then
+    echo "已取消卸载。"
+    return 0
+  fi
+  systemctl stop "\$SERVICE_NAME" 2>/dev/null || true
+  systemctl disable "\$SERVICE_NAME" 2>/dev/null || true
+  for svc_file in \
+    "/etc/systemd/system/\${SERVICE_NAME}.service" \
+    "/etc/systemd/system/\${SERVICE_NAME}@.service" \
+    "/lib/systemd/system/\${SERVICE_NAME}.service"
+  do
+    [[ -f "\$svc_file" ]] && rm -f "\$svc_file"
+  done
+  systemctl daemon-reload 2>/dev/null || true
+  [[ -e "\$HY2_BIN" ]] && rm -f "\$HY2_BIN"
+  [[ -d "\$HY2_DIR" ]] && rm -rf "\$HY2_DIR"
+  if [[ -f "\$SYSCTL_HY2" ]]; then
+    rm -f "\$SYSCTL_HY2"
+    sysctl --system >/dev/null 2>&1 || true
+  fi
+  echo "Hysteria2 卸载完成。"
+  rm -f "$SHORTCUT_BIN"
+}
+
+interactive_menu() {
+  while true; do
+    echo ""
+    echo -e "\${C_CYAN}\${C_BOLD}==========================================\${C_RESET}"
+    echo -e "\${C_CYAN}\${C_BOLD}        Hysteria2 快捷交互控制台          \${C_RESET}"
+    echo -e "\${C_CYAN}\${C_BOLD}==========================================\${C_RESET}"
+    echo "  1) 查看状态面板与分享链接"
+    echo "  2) 获取订阅 / 分享链接 (等同 h2 url)"
+    echo "  3) 一键单独更改认证密码"
+    echo "  4) 服务管理（重启 / 停止 / 启动）"
+    echo "  5) 完整安装 / 重新配置"
+    echo "  6) 一键卸载 Hysteria2"
+    echo "  0) 退出"
+    read -r -p "请选择操作 [0-6]: " choice
+    case "\$choice" in
+      1) show_status_panel ;;
+      2)
+        echo ""
+        print_url_only || true
+        echo ""
+        ;;
+      3) change_pass_ui ;;
+      4) service_control_ui ;;
+      5)
+        if [[ -f "\$SOURCE_SCRIPT" ]]; then
+          bash "\$SOURCE_SCRIPT"
+          exit 0
+        else
+          echo "未找到原始安装脚本 \$SOURCE_SCRIPT，请重新下载 hy2.sh 后运行。"
+        fi
+        ;;
+      6)
+        uninstall_ui
+        exit 0
+        ;;
+      0) exit 0 ;;
+      *) echo "无效选项，请重新选择。" ;;
+    esac
+  done
+}
+
+case "\${1:-}" in
+  url|link)
+    print_url_only
+    ;;
+  status)
+    show_status_panel
+    ;;
+  menu|"")
+    interactive_menu
+    ;;
+  -h|--help)
+    cat <<'HELP_EOF'
+用法：
+  h2          打开交互式管理界面
+  h2 url      一键输出订阅/分享链接
+  h2 status   查看详细状态面板
+  h2 -h       显示帮助
+HELP_EOF
+    ;;
+  *)
+    echo "未知子命令: \$1（可用: h2 | h2 url | h2 status）" >&2
+    exit 1
+    ;;
+esac
+EOF
+  chmod +x "$SHORTCUT_BIN"
 }
 
 # 完整交互安装与配置流程
@@ -572,7 +727,7 @@ EOF
   systemctl restart "$SERVICE_NAME"
   sleep 1
 
-  "$SHORTCUT_BIN"
+  "$SHORTCUT_BIN" status
 }
 
 case "${1:-}" in
@@ -598,9 +753,10 @@ echo "      Hysteria2 完整部署与管理工具          "
 echo "=========================================="
 echo "  1) 完整安装 / 重新配置"
 echo "  2) 一键单独更改认证密码"
-echo "  3) 查看状态面板与分享链接（等同 h2）"
-echo "  4) 一键卸载 Hysteria2"
-read -r -p "请选择操作 [1-4，默认: 1]: " MAIN_CHOICE
+echo "  3) 打开 h2 快捷交互控制台"
+echo "  4) 一键获取分享链接 (等同 h2 url)"
+echo "  5) 一键卸载 Hysteria2"
+read -r -p "请选择操作 [1-5，默认: 1]: " MAIN_CHOICE
 MAIN_CHOICE="${MAIN_CHOICE:-1}"
 
 case "$MAIN_CHOICE" in
@@ -618,6 +774,13 @@ case "$MAIN_CHOICE" in
     fi
     ;;
   4)
+    if [[ -x "$SHORTCUT_BIN" ]]; then
+      "$SHORTCUT_BIN" url
+    else
+      echo "尚未生成 $SHORTCUT_BIN，请先执行选项 1。"
+    fi
+    ;;
+  5)
     uninstall_hy2
     ;;
   *)
